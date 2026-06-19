@@ -55,6 +55,10 @@
   .stat { background:#fff; border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:14px; color:#333; margin:10px 0; }
   .stat .warn { color:#b00; }
   .clock { font-size:13px; color:#666; }
+  .prow { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+  .ptitle { font-size:13px; color:#999; }
+  .mini { background:#fff; border:1.5px solid #b00; color:#b00; border-radius:6px; padding:5px 12px; font-size:13px; cursor:pointer; }
+  .mini:active { background:#fdeaea; }
   @media print {
     .progress,.nav,.noprint { display:none !important; }
     body { font-size:13px; }
@@ -105,6 +109,7 @@
   <!-- ============ QUESTION SCREEN ============ -->
   <section id="quiz" class="hidden">
     <div class="progress">
+      <div class="prow"><span class="ptitle">16 PF — Form A</span><button class="mini" id="btn-restart-quiz">↻ Restart</button></div>
       <div class="bar"><span id="bar-fill"></span></div>
       <div class="meta"><span id="prog-text">1 / 187</span><span class="clock" id="clock">0:00</span><span id="answered-text">0 answered</span></div>
     </div>
@@ -383,12 +388,18 @@ const IS_MIDDLE = Q.map(q => {
   return b==="uncertain" || b==="in between";
 });
 
-let answers = new Array(Q.length).fill(null); // 'a'|'b'|'c'
+let answers = new Array(Q.length).fill(null); // 'a'|'b'|'c'  (true underlying letters, always)
 let info = {name:"",age:"",sex:"",date:"",psyEmail:""};
 let idx = 0; // current question index
 let elapsed = 0;       // accumulated seconds
 let runStart = null;   // timestamp when the active timer last started
 let tick = null;
+let order = null;      // per-question display permutation of original option indices [0,1,2]
+
+function shuffle3(){ const a=[0,1,2]; for(let i=2;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); const t=a[i]; a[i]=a[j]; a[j]=t; } return a; }
+function genOrder(){ return Q.map(()=>shuffle3()); }
+function validOrder(o){ return Array.isArray(o) && o.length===Q.length && o.every(p=>Array.isArray(p) && p.length===3); }
+function ensureOrder(){ if(!validOrder(order)) order = genOrder(); }
 
 function liveElapsed(){ return elapsed + (runStart ? Math.floor((Date.now()-runStart)/1000) : 0); }
 function startClock(){ if(runStart===null){ runStart = Date.now(); } if(!tick){ tick = setInterval(updateClock, 1000); } }
@@ -398,7 +409,7 @@ function updateClock(){ const el=document.getElementById('clock'); if(el) el.tex
 
 function save(){
   if(!hasStorage) return;
-  try { localStorage.setItem(STORE_KEY, JSON.stringify({answers, info, idx, elapsed:liveElapsed()})); } catch(e){}
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({answers, info, idx, elapsed:liveElapsed(), order})); } catch(e){}
 }
 function load(){
   if(!hasStorage) return false;
@@ -406,7 +417,9 @@ function load(){
     const raw = localStorage.getItem(STORE_KEY); if(!raw) return false;
     const d = JSON.parse(raw);
     if(d && Array.isArray(d.answers) && d.answers.length===Q.length){
-      answers = d.answers; info = Object.assign(info, d.info||{}); idx = d.idx||0; elapsed = d.elapsed||0; return true;
+      answers = d.answers; info = Object.assign(info, d.info||{}); idx = d.idx||0; elapsed = d.elapsed||0;
+      order = validOrder(d.order) ? d.order : genOrder();
+      return true;
     }
   } catch(e){}
   return false;
@@ -414,6 +427,7 @@ function load(){
 function clearAll(){
   answers = new Array(Q.length).fill(null);
   idx = 0; elapsed = 0; runStart = null;
+  order = genOrder();          // fresh shuffle for the new run
   if(tick){ clearInterval(tick); tick=null; }
   if(hasStorage){ try{ localStorage.removeItem(STORE_KEY); }catch(e){} }
 }
@@ -483,15 +497,18 @@ document.getElementById('btn-clear-start').onclick = ()=>{
 /* ---------- question rendering ---------- */
 const optsBox = document.getElementById('opts');
 function renderQ(){
+  ensureOrder();
   const item = Q[idx];
   document.getElementById('q-num').textContent = "Question "+item[0];
   document.getElementById('q-text').textContent = item[1];
   const letters=['a','b','c']; const texts=[item[2],item[3],item[4]];
+  const perm = order[idx];                 // e.g. [2,0,1] = which original option each slot shows
   optsBox.innerHTML='';
-  letters.forEach((ltr,i)=>{
+  perm.forEach((origIdx)=>{
+    const ltr = letters[origIdx];          // the TRUE underlying answer this option represents
     const b=document.createElement('button');
     b.className='opt'+(answers[idx]===ltr?' sel':'');
-    b.innerHTML='<span class="ltr">'+ltr+'.</span> '+escapeHtml(texts[i]);
+    b.innerHTML = escapeHtml(texts[origIdx]);   // no a/b/c shown
     b.onclick=()=>{ answers[idx]=ltr; save(); renderQ(); autoAdvance(); };
     optsBox.appendChild(b);
   });
@@ -541,7 +558,7 @@ function openReview(){
   for(let i=0;i<Q.length;i++){
     const c=document.createElement('div');
     c.className='cell '+(answers[i]===null?'miss':'done');
-    c.textContent=(i+1)+(answers[i]?('·'+answers[i]):'');
+    c.textContent=(i+1)+(answers[i]?' ✓':'');
     c.onclick=()=>{ idx=i; renderQ(); show('quiz'); };
     grid.appendChild(c);
   }
@@ -556,17 +573,19 @@ function doJump(){
 document.getElementById('btn-jump').onclick=doJump;
 document.getElementById('jump-input').addEventListener('keydown',e=>{ if(e.key==='Enter') doJump(); });
 function restart(){
-  if(confirm("Start over? This clears all answers and the timer. This cannot be undone.")){
-    const keep = {name:info.name,age:info.age,sex:info.sex,date:info.date,psyEmail:info.psyEmail};
+  if(confirm("Restart the test? This erases all answers, the timer, and the details you entered, and starts completely fresh with a new answer order. This cannot be undone.")){
     clearAll();
-    info = keep;                 // keep the person's details for convenience
-    save();
+    info = {name:"",age:"",sex:"",date:"",psyEmail:""};
+    ['f-name','f-age','f-sex','f-date'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value=''; });
+    const pe=document.getElementById('f-psy-email'); if(pe) pe.value='';
     document.getElementById('resume-note').style.display='none';
     document.getElementById('btn-resume').classList.add('hidden');
     document.getElementById('btn-clear-start').classList.add('hidden');
-    renderQ(); show('start');    // back to start so details can be confirmed
+    renderQ();
+    show('start');              // back to the start so all details are re-captured
   }
 }
+document.getElementById('btn-restart-quiz').onclick=restart;
 document.getElementById('btn-restart-review').onclick=restart;
 document.getElementById('btn-finish').onclick=()=>{ stopClock(); buildResults(); show('results'); };
 
@@ -704,15 +723,23 @@ function nameFile(ext){
   return base+"."+ext;
 }
 
-/* ---------- keyboard shortcuts (desktop convenience) ---------- */
+/* ---------- keyboard shortcuts (desktop convenience) ----------
+   Keys 1/2/3 select the option in the 1st/2nd/3rd on-screen position,
+   recording the true underlying answer for that shuffled slot. */
+function pickSlot(slot){
+  ensureOrder();
+  const origIdx = order[idx][slot];
+  const ltr = ['a','b','c'][origIdx];
+  answers[idx]=ltr; save(); renderQ(); autoAdvance();
+}
 document.addEventListener('keydown', (e)=>{
   if(S.quiz.classList.contains('hidden')) return;       // only during questions
   const tag=(e.target.tagName||'').toLowerCase();
   if(tag==='input'||tag==='textarea') return;
   const k=e.key.toLowerCase();
-  if(k==='a'||k==='1'){ answers[idx]='a'; save(); renderQ(); autoAdvance(); }
-  else if(k==='b'||k==='2'){ answers[idx]='b'; save(); renderQ(); autoAdvance(); }
-  else if(k==='c'||k==='3'){ answers[idx]='c'; save(); renderQ(); autoAdvance(); }
+  if(k==='1'){ pickSlot(0); }
+  else if(k==='2'){ pickSlot(1); }
+  else if(k==='3'){ pickSlot(2); }
   else if(k==='arrowleft'){ if(idx>0){ idx--; save(); renderQ(); } }
   else if(k==='arrowright'){ if(idx<Q.length-1){ idx++; save(); renderQ(); } else openReview(); }
 });
